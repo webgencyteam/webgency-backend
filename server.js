@@ -100,7 +100,10 @@ app.post('/stripe-webhook', express.raw({ type: 'application/json' }), async (re
       }
       // New paid order from the website order form → create the client portal right away
       // (Zapier "Catch Hook" → adds a row to "Webgency — Manual client portals" → portal + access email).
-      const m = s.metadata || {};
+      let m = s.metadata || {};
+      if (!m.designType && s.recovered_from && !s.payment_link) { // paid through a "Continue my order" link: use the order details of the original checkout
+        try { m = (await stripe.checkout.sessions.retrieve(s.recovered_from)).metadata || {}; } catch (e) { console.warn('Original checkout not read:', e.message); }
+      }
       if (!s.payment_link && m.designType && s.payment_status === 'paid' && process.env.NEW_ORDER_HOOK_URL && !sentOrders.has(s.id)) {
         sentOrders.add(s.id); // Stripe can repeat an event: never create two portals
         const fetch = (...args) => import('node-fetch').then(({ default: f }) => f(...args));
