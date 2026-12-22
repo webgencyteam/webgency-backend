@@ -402,3 +402,52 @@ app.get('/', (req, res) => res.send('Webgency checkout server v7 running'));
 
 const PORT = process.env.PORT || 3000;
 app.listen(PORT, () => console.log('Server running on port ' + PORT));
+
+// ── CONTINUE MY ORDER (button in Mary's follow-up emails) ────
+// GET /continue?e=<email>&k=<signature>
+// Sends the client straight back to THEIR OWN Stripe payment page, with
+// everything they chose already filled in, even days later:
+//   - unpaid page still open      -> that page
+//   - page expired (after 1 hour) -> Stripe's recovery link (works 30 days)
+//   - already paid                -> the website (never a second payment)
+//   - anything else / any error   -> the order page, as before
+// The signature (HMAC of the email with LINK_SECRET) means nobody can open
+// someone else's order just by knowing their email address.
+// Railway variable needed: LINK_SECRET (any long random text)
+const crypto = require('crypto');
+function linkSig(email) {
+  return crypto.createHmac('sha256', process.env.LINK_SECRET || '')
+    .update(String(email).toLowerCase().trim()).digest('hex').substring(0, 20);
+}
+app.get('/continue', async (req, res) => {
+  const fallback = 'https://webgencyinvitations.com/order';
+  try {
+    const email = String(req.query.e || '').toLowerCase().trim();
+    const sig = String(req.query.k || '');
+    if (!process.env.LINK_SECRET || !email || sig.length !== 20 ||
+        !crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(linkSig(email)))) {
+      return res.redirect(302, fallback);
+    }
+    const since = Math.floor(Date.now() / 1000) - 30 * 24 * 3600;
+    const mine = [];
+    for await (const x of stripe.checkout.sessions.list({ created: { gte: since }, limit: 100 })) {
+      const e = String(x.customer_email || (x.customer_details && x.customer_details.email) || '').toLowerCase();
+      if (e === email && !x.payment_link && x.metadata && x.metadata.designType) mine.push(x);
+      if (mine.length >= 10) break;
+    }
+    // newest first (the list already comes newest first)
+    if (mine.some(x => x.payment_status === 'paid')) return res.redirect(302, 'https://webgencyinvitations.com');
+    const now = Math.floor(Date.now() / 1000);
+    for (const x of mine) {
+      if (x.status === 'open' && x.url) return res.redirect(302, x.url);
+      const rec = x.after_expiration && x.after_expiration.recovery;
+      if (x.status === 'expired' && rec && rec.url && (!rec.expires_at || rec.expires_at > now)) {
+        return res.redirect(302, rec.url);
+      }
+    }
+    return res.redirect(302, fallback);
+  } catch (err) {
+    console.error('Continue link error:', err.message);
+    return res.redirect(302, fallback);
+  }
+});
