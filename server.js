@@ -331,19 +331,27 @@ app.post('/create-checkout', async (req, res) => {
     // so bot spam never pollutes your sheet again)
     logToSheets({ ...req.body, amount: chargeAmount }).catch(() => {});
 
-    // Build description for Stripe
+    // Build the text the client sees on the Stripe payment page
+    // (display only: the client portal uses the metadata below, not this text)
+    const DESIGN_NAMES = { 'blossom-oud': 'Blossom & Oud', 'sacred-garden': 'The Sacred Garden' };
+    const prettyDesign = (slug) => DESIGN_NAMES[slug] ||
+      String(slug).split('-').filter(Boolean).map(w => w.charAt(0).toUpperCase() + w.slice(1)).join(' ');
+    const dt = String(designType || '');
+    const slug = (dt.split('—')[1] || '').trim();
+    let productName = 'Webgency Invitations';
+    if (/^custom/i.test(dt)) productName = 'Bespoke invitation, created only for you';
+    else if (/^save the date/i.test(dt)) productName = 'Save the Date' + (slug ? ' · ' + prettyDesign(slug) : '');
+    else if (slug) productName = prettyDesign(slug) + ' invitation';
+    const langs = [lang1, ...(extraLangs || [])].filter(Boolean);
     const description = [
-      designType,
-      sections?.length     ? 'Sections: '   + sections.join(', ')     : '',
-      customBlocks?.length ? 'Custom: '      + customBlocks.join(', ') : '',
-      lang1                ? 'Language: '    + lang1                   : '',
-      extraLangs?.length   ? 'Extra langs: ' + extraLangs.join(', ')   : '',
-      extras?.length       ? 'Extras: '      + extras.join(', ')       : '',
-      personalLinks        ? 'Links: '       + personalLinks           : '',
-      extraVersions        ? 'Versions: '    + extraVersions           : '',
-      eventDate            ? 'Event: '       + eventDate               : '',
-      notes                ? 'Notes: '       + notes                   : '',
-    ].filter(Boolean).join(' | ');
+      langs.length         ? (langs.length > 1 ? 'Languages: ' : 'Language: ') + langs.join(', ') : '',
+      sections?.length     ? 'Sections: '        + sections.join(', ')     : '',
+      customBlocks?.length ? 'Custom sections: ' + customBlocks.join(', ') : '',
+      extras?.length       ? 'Extras: '          + extras.join(', ')       : '',
+      personalLinks        ? 'Personal guest links: ' + personalLinks    : '',
+      extraVersions        ? 'Extra versions: '  + extraVersions         : '',
+      eventDate            ? 'Event date: '      + eventDate             : '',
+    ].filter(Boolean).join(' · ');
 
     // Convert euros to cents for Stripe
     // €75 → 75 * 100 = 7500 cents ✓
@@ -363,8 +371,8 @@ app.post('/create-checkout', async (req, res) => {
           currency:     currency || 'eur',
           unit_amount:  amountInCents,
           product_data: {
-            name:        'Webgency — ' + sanitize(designType || 'Invitation'),
-            description: description.substring(0, 500),
+            name:        sanitize(productName).substring(0, 250),
+            description: sanitize(description).substring(0, 500) || 'Your Webgency invitation',
           },
         },
         quantity: 1,
